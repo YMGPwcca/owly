@@ -132,7 +132,7 @@ Make sure you set your phone's Airdrop setting to "Everyone for 10 minutes".
 | Intel 9560 | `iwlwifi` | ✅ Exclusive | Lenovo 81SY, `8086:a370`, Omarchy 4.0.0 (kernel 7.2.8) |
 | Intel AX200 | `iwlwifi` | ✅ Exclusive | • ThinkPad X1 Yoga, `8086:2723`, NixOS 26.05 (kernel 6.19.8)<br>• Micro Computer (HK) Tech Limited MS-A2, `8086:2723`, NixOS 26.05 (kernel 7.2.5) |
 | Intel AX201 | `iwlwifi` | ✅ Exclusive | • Ubuntu 24.04 (kernel 6.8)<br>• CachyOS (kernel 7.2.9)<br>• Intel Client Systems NUC10i7FNK, `8086:02f0`, NixOS 26.05 (kernel 6.18.55) |
-| Intel AX210 | `iwlwifi` | ✅ Exclusive | Micro Computer (HK) Tech Limited MS-A2, `8086:2725`, NixOS 26.05 (kernel 7.2.5) |
+| Intel AX210 | `iwlwifi` | ✅ Exclusive (opt-in) | Micro Computer (HK) Tech Limited MS-A2, `8086:2725`, NixOS 26.05 (kernel 7.2.5) |
 | Intel AX211 | `iwlwifi` | ✅ Exclusive; concurrent on `8086:51f0` | • ThinkPad X1, `8086:51f1`, Ubuntu 26.04 (kernel 7.0)<br>• XPS 9320, `8086:51f0`, Arch (kernels 7.2.3 and 7.2.8)<br>• Legion Pro 7 16IRX8H, `8086:7a70`, Omarchy 4.0.4 (kernel 7.2.3)<br>• TUXEDO InfinityBook Max 15 Gen10 (Arrow Lake), `8086:7740`, Kubuntu 26.04.1 (kernel 7.0) |
 | Intel BE (Panther Lake) | `iwlwifi` | ✅ Exclusive | XPS 16, `8086:e440`, Arch (kernel 7.2) |
 | Intel BE200 | `iwlwifi` | ✅ Exclusive | • GEEKOM IT13 Max, `8086:272b`, Omarchy 4.0.4 (kernel 7.2.5)<br>• LENOVO Legion Pro 7 16IAX10H, `8086:272b`, Arch Linux (kernel 7.3.4) |
@@ -182,6 +182,45 @@ owlyd reads `/etc/owly/radio.toml` and `/etc/owly/drivers.toml` again for each `
 **Active monitor.** For cards with neither, such as the MediaTek MT7612U and MT7921: an active monitor carrying the station's MAC ACKs in place of the cell.
 
 **Concurrent.** For Intel cards whose firmware can run a second channel beside the station's, so far the AX211 `8086:51f0`. Wi-Fi stays connected on whatever channel the AP uses, and a P2P group owner (`owlygo0`) on channel 6 ACKs the phone's frames. With Wi-Fi disconnected it runs exclusive mode instead, and the radio stops if Wi-Fi disconnects or roams during a session. To always use exclusive mode, copy the `iwlwifi` entry to `/etc/owly/drivers.toml` as `[devices."8086:51f0"]`.
+
+### AX210 concurrent experiment in this fork
+
+The AX210's historical Exclusive result in the hardware table is from
+upstream; it is **not** a Concurrent transfer result. This fork adds an
+experimental, concurrent-only device entry for PCI ID `8086:2725`.
+Unlike the AX211, it refuses a disconnected station or an override
+selecting a non-concurrent mode. The infrastructure interface is never
+intentionally disconnected, converted, retuned or reconnected by
+concurrent setup. Failed setup rolls back its journalled GO and monitor;
+the running session watches station identity, gateway and GO frequency.
+Kernel/firmware faults and natural roaming can still interrupt Wi-Fi.
+No driver or firmware replacement is required.
+
+The default AWDL channel remains 6, matching the working AX211 mode.
+To opt in, merge these keys into `/etc/owly/radio.toml` (choose your
+actual managed interface with `iw dev`):
+
+```toml
+station = "wlan0"
+allow_untested = true
+channels = [6]
+```
+
+Do not set the station's channel or the regulatory domain. An optional
+explicit `channels = [149]` selects a different permitted AWDL channel,
+not a different infrastructure channel. Remove any old conflicting
+AX210 override from `/etc/owly/drivers.toml`.
+
+Build and run the upstream stack: `cargo test --locked -p owly-radio`,
+`cargo build --release --locked -p owlyd -p owly-cli`, then use the
+normal Owly package installation. Ensure no older Owly/NekoDrop radio
+session or stale recovery journal is present before starting. Confirm
+`owly doctor` reports AX210 and Concurrent before `owly radio up`.
+In a second terminal, `owly receive --dir ~/Downloads` or
+`owly send photo.jpg` uses the original Owly application, including
+its BLE wakeup, mDNS, HTTPS and transfer implementation. Accept incoming
+files yourself. Do not mark support as tested until both directions
+work while the existing STA remains associated.
 
 A USB adapter can run exclusive mode as a second card while the built-in one stays connected: set `station` to the adapter in `/etc/owly/radio.toml` and disconnect it (`nmcli device disconnect <adapter>`).
 

@@ -551,6 +551,12 @@ fn ax211(o: &mut FakeOps) {
     o.ifaces.lock().unwrap().get_mut(STATION).unwrap().freq = Some(5180);
 }
 
+/// AX210 in the fork uses the same GO mechanism, but requires opt-in.
+fn ax210(o: &mut FakeOps) {
+    ax211(o);
+    o.device = Some("8086:2725".into());
+}
+
 /// The MT7612U: an active monitor, 149 first.
 fn mt7612u(o: &mut FakeOps) {
     o.driver = "mt76x2u".into();
@@ -1333,6 +1339,90 @@ async fn concurrent_mode_runs_a_go_beside_the_station() {
         ]
     );
     assert_eq!(fx.journal(), None);
+    assert_eq!(fx.ops.link_freq(STATION), Some(5180));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ax210_requires_opt_in_and_never_falls_back_to_exclusive() {
+    let fx = Fx::with(ax210);
+    let mut backend = fx.backend();
+    assert!(backend.up().await.is_err());
+    assert!(fx.ops.calls().is_empty());
+    let mut settings = fx.settings();
+    settings.allow_untested = true;
+    fx.ops.ifaces.lock().unwrap().get_mut(STATION).unwrap().freq = None;
+    let mut backend = fx.backend_with(settings);
+    assert!(backend.up().await.is_err());
+    assert!(fx.ops.calls().is_empty());
+    assert_eq!(fx.journal(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ax210_concurrent_keeps_the_station_on_its_non_social_channel() {
+    let fx = Fx::with(ax210);
+    let mut settings = fx.settings();
+    settings.allow_untested = true;
+    let mut backend = fx.backend_with(settings);
+    assert_eq!(backend.probe().mode, Some(Mode::Concurrent));
+    let link = backend.up().await.unwrap();
+    assert_eq!(fx.awdl().radio.channel.0, 6);
+    assert_eq!(fx.awdl().addr, link.mac);
+    assert_eq!(fx.ops.link_freq(STATION), Some(5180));
+    assert_eq!(fx.ops.link_freq(GO), Some(2437));
+    assert_eq!(
+        fx.journal().unwrap(),
+        [
+            Step::Interface { name: GO.into() },
+            Step::Interface { name: MONITOR.into() },
+        ]
+    );
+    backend.down().await.unwrap();
+    assert_eq!(fx.ops.link_freq(STATION), Some(5180));
+    assert!(fx.ops.calls().iter().all(|c| !c.contains(STATION)));
+    assert_eq!(fx.journal(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ax210_rejects_exclusive_override_and_disallowed_channel() {
+    let fx = Fx::with(ax210);
+    let mut settings = fx.settings();
+    settings.allow_untested = true;
+    let overrides = fx.dir.path().join("drivers.toml");
+    std::fs::write(
+        &overrides,
+        r#"
+        [devices."8086:2725"]
+        status = "tested"
+        mode = "exclusive"
+        channels = [6]
+        "#,
+    ).unwrap();
+    settings.quirks = Quirks::load(&overrides).unwrap();
+    let mut backend = fx.backend_with(settings);
+    assert!(backend.up().await.is_err());
+    assert!(fx.ops.calls().is_empty());
+
+    let mut settings = fx.settings();
+    settings.allow_untested = true;
+    settings.channels = Some(vec![149]);
+    fx.ops.wiphy.lock().unwrap().channels.iter_mut()
+        .find(|c| c.freq == 5745).unwrap().no_ir = true;
+    let mut backend = fx.backend_with(settings);
+    assert!(backend.up().await.is_err());
+    assert!(fx.ops.calls().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ax210_concurrent_refuses_foreign_go() {
+    let fx = Fx::with(ax210);
+    fx.ops.add_iface("phy0", GO, Kind::P2pGo).unwrap();
+    let before = fx.ops.calls();
+    let mut settings = fx.settings();
+    settings.allow_untested = true;
+    let mut backend = fx.backend_with(settings);
+    assert!(backend.up().await.is_err());
+    assert_eq!(fx.ops.calls(), before);
+    assert!(fx.ops.exists(GO));
     assert_eq!(fx.ops.link_freq(STATION), Some(5180));
 }
 

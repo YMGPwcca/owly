@@ -13,7 +13,7 @@ use owly_awdl::{Channel, Presence, RadioConstraints};
 
 use crate::radio::{Announce, Error, MacAddr};
 
-use super::{AP, GO, IBSS, MONITOR, Settings};
+use super::{AP, AWDL_IFACE, GO, IBSS, MONITOR, Settings};
 use crate::journal::{Journal, Step};
 use crate::nl80211::{IfType, Kind};
 use crate::probe::{self, Station, social_channel};
@@ -41,9 +41,35 @@ pub(crate) struct Prepared {
 
 /// The connected station a concurrent session runs beside, and its AP's
 /// frequency: the session ends if it leaves it.
+#[derive(Clone)]
 pub(crate) struct Beside {
     pub station: String,
     pub freq: u32,
+    pub index: u32,
+    pub mac: MacAddr,
+    pub phy: String,
+    pub connection: Option<String>,
+    pub go_freq: u32,
+}
+
+impl Beside {
+    pub(crate) fn station_unchanged(&self, ops: &dyn Ops) -> bool {
+        ops.index(&self.station) == Some(self.index)
+            && ops.mac(&self.station) == Some(self.mac)
+            && ops.phy(&self.station).as_deref() == Some(self.phy.as_str())
+            && ops.iface_type(&self.station).as_deref() == Some("managed")
+            && ops.link_freq(&self.station) == Some(self.freq)
+            && ops.nm_connection(&self.station) == self.connection
+    }
+
+    fn check(&self, ops: &dyn Ops) -> Result<(), Error> {
+        if !self.station_unchanged(ops) || !ops.gateway_reachable(&self.station) {
+            return Err(Error::not_now(
+                "The original Wi-Fi station changed or stopped passing traffic; stopping concurrent setup.",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Sets the radio up in the station's mode. Undoes what it did if a step
@@ -170,12 +196,46 @@ impl Setup<'_> {
                 "Wi-Fi isn't connected (or isn't passing traffic), and this card's AirDrop runs beside it. Connect to Wi-Fi and try again.",
             )
         })?;
+        let mut beside = Beside {
+            station: name.clone(),
+            freq: station_freq,
+            index: ops.index(&name).ok_or_else(|| Error::not_now("The station disappeared."))?,
+            mac: self.station_mac()?,
+            phy: self.station.phy.clone(),
+            connection: ops.nm_connection(&name),
+            go_freq: 0,
+        };
+        // Refuse to take over another running backend or existing test
+        // interfaces. Recovery of our own journal happens before prepare().
+        for iface in [GO, MONITOR, AWDL_IFACE, "nekogo0", "nekomon0", "nekoawdl0"] {
+            if ops.exists(iface) {
+                return Err(Error::not_now(format!(
+                    "{iface} already exists; stop the other AWDL session first."
+                )));
+            }
+        }
+        beside.check(ops)?;
+        // Check the actual running PHY before creating any interface. A
+        // same-primary channel can use one channel context; otherwise two
+        // are required. This is a preflight, not a firmware guarantee.
+        let phy = beside.phy.clone();
+        let permitted = |f| {
+            ops.wiphy(&phy).is_some_and(|w| {
+                w.channel(f).is_some_and(|c| c.may_transmit())
+                    && w.allows_on(
+                        &[IfType::Station, IfType::P2pGo, IfType::Monitor],
+                        if f == station_freq { 1 } else { 2 },
+                    )
+            })
+        };
+        if !freqs.iter().copied().any(&permitted) {
+            return Err(Error::no_radio(
+                "No permitted concurrent AWDL channel for the current station/PHY; Wi-Fi left unchanged.",
+            ));
+        }
         let mac = random_local_mac()
             .map_err(|e| Error::no_radio(format!("Couldn't pick a MAC address: {e}")))?;
 
-        if ops.exists(GO) {
-            let _ = ops.del_iface(GO);
-        }
         self.record(Step::Interface { name: GO.into() })?;
         if let Err(e) = ops.add_iface(&self.station.phy, GO, Kind::P2pGo) {
             let _ = self.journal.discard_last();
@@ -186,24 +246,45 @@ impl Setup<'_> {
         }
         ops.set_managed(GO, false);
         // IP runs on awdl0, as on exclusive mode's cell.
-        let _ = ops.sysctl(&format!("net/ipv6/conf/{GO}/disable_ipv6"), "1");
+        ops.sysctl(&format!("net/ipv6/conf/{GO}/disable_ipv6"), "1")
+            .map_err(|e| Error::no_radio(format!("Couldn't isolate IP from {GO}: {e}")))?;
         ops.set_mac(GO, mac)
             .and_then(|()| ops.set_up(GO, true))
             .map_err(|e| Error::no_radio(format!("Couldn't bring up {GO}: {e}")))?;
-        let freq = freqs
-            .iter()
-            .copied()
-            .find(|&f| match ops.start_go(GO, f, mac) {
-                Ok(()) => true,
+        let mut selected = None;
+        for f in freqs {
+            beside.check(ops)?;
+            if !permitted(f) {
+                continue;
+            }
+            match ops.start_go(GO, f, mac) {
+                Ok(()) => {
+                    // Never start another GO or retune the station after an
+                    // apparently successful START_AP with a wrong channel.
+                    if ops.link_freq(GO) != Some(f) {
+                        return Err(Error::no_radio("The P2P GO did not confirm its channel."));
+                    }
+                    selected = Some(f);
+                    break;
+                }
                 Err(e) => {
                     tracing::info!("no P2P group owner on {f} MHz: {e}");
-                    false
                 }
-            })
-            .ok_or_else(|| {
-                Error::no_radio("Couldn't start the P2P group owner on any of AirDrop's channels.")
-            })?;
+            }
+        }
+        let freq = selected.ok_or_else(|| {
+            Error::no_radio("Couldn't start the P2P group owner on any permitted AWDL channel.")
+        })?;
+        beside.check(ops)?;
+        if ops.exists(MONITOR) {
+            return Err(Error::not_now("A monitor appeared during concurrent setup."));
+        }
         self.monitor(Kind::Monitor { active: false }, mac)?;
+        beside.check(ops)?;
+        if ops.link_freq(GO) != Some(freq) {
+            return Err(Error::no_radio("The P2P GO changed channel during setup."));
+        }
+        beside.go_freq = freq;
         let channel = social_channel(freq).expect("a social channel");
         tracing::info!(
             station = %name, driver = %self.station.driver, channel,
@@ -214,10 +295,7 @@ impl Setup<'_> {
             presence: Presence::Fixed,
         };
         let mut prepared = self.finish(Mode::Concurrent, radio, mac, Announce::FIXED, None);
-        prepared.beside = Some(Beside {
-            station: name,
-            freq: station_freq,
-        });
+        prepared.beside = Some(beside);
         Ok(prepared)
     }
 

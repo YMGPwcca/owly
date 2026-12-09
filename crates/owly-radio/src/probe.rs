@@ -129,6 +129,24 @@ pub fn find_station(ops: &dyn Ops, settings: &Settings) -> Result<Station, Missi
     let driver = ops.driver(&name).unwrap_or_default();
     let device = ops.device_id(&name);
     let (quirk, source) = settings.quirks.get(&driver, device.as_deref());
+    let ax210 = driver == "iwlwifi" && device.as_deref() == Some("8086:2725");
+    // This fork deliberately never takes the AX210's infrastructure
+    // station down, including when local quirks override the packaged entry.
+    if ax210 && quirk.mode != Mode::Concurrent {
+        return Err(missing(
+            "hardware",
+            "AX210 in this fork requires concurrent mode; remove the conflicting device override. Exclusive and active-monitor modes are forbidden.",
+        ));
+    }
+    if ax210 && !settings.allow_untested {
+        return Err(missing(
+            "hardware",
+            "AX210 concurrent AirDrop is experimental. Set allow_untested = true in /etc/owly/radio.toml to opt in without disconnecting Wi-Fi.",
+        ));
+    }
+    if ax210 && ops.iface_type(&name).as_deref() != Some("managed") {
+        return Err(missing("radio", "AX210 must be an infrastructure station."));
+    }
     let card = if driver.is_empty() {
         "unknown driver".to_string()
     } else {
@@ -183,6 +201,12 @@ pub fn find_station(ops: &dyn Ops, settings: &Settings) -> Result<Station, Missi
     // Concurrent mode keeps Wi-Fi connected; with none to keep, exclusive
     // mode runs instead, as it did on these cards before.
     if quirk.mode == Mode::Concurrent && ops.link_freq(&name).is_none() {
+        if ax210 {
+            return Err(missing(
+                "radio",
+                "AX210 concurrent mode needs an associated station; no exclusive fallback. Connect to Wi-Fi first.",
+            ));
+        }
         quirk.mode = Mode::Exclusive;
         quirk.issues = vec![
             "Wi-Fi isn't connected, so AirDrop runs in exclusive mode. Connected, it runs beside Wi-Fi and keeps it up.".into(),

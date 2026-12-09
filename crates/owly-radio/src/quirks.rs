@@ -254,6 +254,15 @@ mod tests {
     }
 
     #[test]
+    fn ax210_concurrent_is_an_explicit_experiment() {
+        let quirks = packaged();
+        let (q, source) = quirks.get("iwlwifi", Some("8086:2725"));
+        assert_eq!(source, Source::Device);
+        assert_eq!((q.status, q.mode), (Status::Untested, Mode::Concurrent));
+        assert_eq!(q.channels, [6]);
+    }
+
+    #[test]
     fn overrides_replace_whole_entries() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("drivers.toml");
