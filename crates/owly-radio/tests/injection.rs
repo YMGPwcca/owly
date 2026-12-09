@@ -1347,7 +1347,7 @@ async fn ax210_requires_opt_in_and_never_falls_back_to_exclusive() {
     let fx = Fx::with(ax210);
     let mut backend = fx.backend();
     let err = backend.up().await.err().expect("startup must fail");
-    assert!(err.say.contains("allow_untested"), "{err:?}");
+    assert!(err.message.contains("allow_untested"), "{err:?}");
     assert!(fx.ops.calls().is_empty());
     drop(backend);
 
@@ -1356,7 +1356,7 @@ async fn ax210_requires_opt_in_and_never_falls_back_to_exclusive() {
     fx.ops.ifaces.lock().unwrap().get_mut(STATION).unwrap().freq = None;
     let mut backend = fx.backend_with(settings);
     let err = backend.up().await.err().expect("startup must fail");
-    assert!(err.say.contains("no exclusive fallback"), "{err:?}");
+    assert!(err.message.contains("no exclusive fallback"), "{err:?}");
     assert!(fx.ops.calls().is_empty());
     assert_eq!(fx.journal(), None);
 }
@@ -1405,7 +1405,7 @@ async fn ax210_rejects_exclusive_override_and_disallowed_channel() {
     settings.quirks = Quirks::load(&overrides).unwrap();
     let mut backend = fx.backend_with(settings);
     let err = backend.up().await.err().expect("startup must fail");
-    assert!(err.say.contains("requires concurrent mode"), "{err:?}");
+    assert!(err.message.contains("requires concurrent mode"), "{err:?}");
     assert!(fx.ops.calls().is_empty());
     drop(backend);
 
