@@ -415,24 +415,24 @@ async fn supervise(
                     lost(format!("hostapd exited ({status})"));
                 }
                 if let Some(beside) = &beside {
-                    let (unchanged, reachable, go_ok) = {
+                    let (change, reachable, go_ok) = {
                         let ops = ops.clone();
                         let beside = beside.clone();
                         tokio::task::spawn_blocking(move || {
                             (
-                                beside.station_unchanged(&*ops),
+                                beside.station_change(&*ops),
                                 ops.gateway_reachable(&beside.station),
                                 ops.link_freq(GO) == Some(beside.go_freq),
                             )
                         })
                         .await
-                        .unwrap_or((false, false, false))
+                        .unwrap_or((Some("station check failed".into()), false, false))
                     };
                     // Roaming or a lost association can take the firmware's
                     // second channel with it; the session ends rather than
                     // carry on in a state nobody tested.
-                    if !unchanged {
-                        lost(format!("{} left the AP or station identity changed", beside.station));
+                    if let Some(why) = change {
+                        lost(format!("{}: {why}", beside.station));
                     }
                     if !go_ok {
                         lost("The concurrent P2P GO stopped or changed channel".into());

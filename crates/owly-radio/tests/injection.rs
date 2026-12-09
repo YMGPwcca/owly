@@ -61,6 +61,8 @@ struct FakeOps {
     rfkill: bool,
     /// The station's gateway answers a ping, while it's associated.
     gateway: Mutex<bool>,
+    /// Simulated transient loss while the new GO exists.
+    gateway_misses_with_go: Mutex<usize>,
     /// NetworkManager reconnects by itself once it has the station back.
     autoconnect: bool,
     managed: Mutex<BTreeMap<String, bool>>,
@@ -125,6 +127,7 @@ impl FakeOps {
             ufw: false,
             rfkill: false,
             gateway: Mutex::new(true),
+            gateway_misses_with_go: Mutex::new(0),
             autoconnect: true,
             managed: Mutex::new(BTreeMap::new()),
             ifaces: Mutex::new(ifaces),
@@ -230,6 +233,13 @@ impl Ops for FakeOps {
         self.ifaces.lock().unwrap().get(iface)?.freq
     }
     fn gateway_reachable(&self, iface: &str) -> bool {
+        if iface == STATION && self.exists(GO) {
+            let mut misses = self.gateway_misses_with_go.lock().unwrap();
+            if *misses > 0 {
+                *misses -= 1;
+                return false;
+            }
+        }
         self.link_freq(iface).is_some() && *self.gateway.lock().unwrap()
     }
     fn regdom(&self) -> Option<String> {
@@ -1425,6 +1435,40 @@ async fn ax210_rejects_exclusive_override_and_disallowed_channel() {
     let mut backend = fx.backend_with(settings);
     assert!(backend.up().await.is_err());
     assert!(fx.ops.calls().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ax210_recovers_from_one_gateway_miss_during_setup() {
+    let fx = Fx::with(ax210);
+    *fx.ops.gateway_misses_with_go.lock().unwrap() = 1;
+    let mut settings = fx.settings();
+    settings.allow_untested = true;
+    let mut backend = fx.backend_with(settings);
+    backend.up().await.unwrap();
+    assert_eq!(*fx.ops.gateway_misses_with_go.lock().unwrap(), 0);
+    backend.down().await.unwrap();
+    assert!(fx.ops.calls().iter().all(|c| !c.contains(STATION)));
+    assert_eq!(fx.ops.link_freq(STATION), Some(5180));
+    assert_eq!(fx.journal(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ax210_three_gateway_misses_abort_before_starting_go() {
+    let fx = Fx::with(ax210);
+    *fx.ops.gateway_misses_with_go.lock().unwrap() = 3;
+    let mut settings = fx.settings();
+    settings.allow_untested = true;
+    let mut backend = fx.backend_with(settings);
+    let err = backend.up().await.err().expect("startup must fail");
+    assert!(err.message.contains("before starting GO"), "{err:?}");
+    assert!(err.message.contains("3 consecutive probes"), "{err:?}");
+    let calls = fx.ops.calls();
+    assert!(!calls.iter().any(|c| c.starts_with("go ")));
+    assert!(calls.iter().all(|c| !c.contains(STATION)));
+    assert!(!fx.ops.exists(GO));
+    assert!(!fx.ops.exists(MONITOR));
+    assert_eq!(fx.ops.link_freq(STATION), Some(5180));
+    assert_eq!(fx.journal(), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

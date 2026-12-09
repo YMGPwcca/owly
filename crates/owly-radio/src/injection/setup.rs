@@ -53,22 +53,64 @@ pub(crate) struct Beside {
 }
 
 impl Beside {
-    pub(crate) fn station_unchanged(&self, ops: &dyn Ops) -> bool {
-        ops.index(&self.station) == Some(self.index)
-            && ops.mac(&self.station) == Some(self.mac)
-            && ops.phy(&self.station).as_deref() == Some(self.phy.as_str())
-            && ops.iface_type(&self.station).as_deref() == Some("managed")
-            && ops.link_freq(&self.station) == Some(self.freq)
-            && ops.nm_connection(&self.station) == self.connection
+    pub(crate) fn station_change(&self, ops: &dyn Ops) -> Option<String> {
+        let station = &self.station;
+        if ops.index(station) != Some(self.index) {
+            return Some("station ifindex changed or became unavailable".into());
+        }
+        if ops.mac(station) != Some(self.mac) {
+            return Some("station MAC changed or became unavailable".into());
+        }
+        if ops.phy(station).as_deref() != Some(self.phy.as_str()) {
+            return Some("station PHY changed or became unavailable".into());
+        }
+        if ops.iface_type(station).as_deref() != Some("managed") {
+            return Some("station is no longer a readable managed interface".into());
+        }
+        let freq = ops.link_freq(station);
+        if freq != Some(self.freq) {
+            return Some(format!("station left the AP frequency: expected {} MHz, observed {freq:?}", self.freq));
+        }
+        if ops.nm_connection(station) != self.connection {
+            return Some("NetworkManager connection UUID changed or became unavailable".into());
+        }
+        None
     }
 
-    fn check(&self, ops: &dyn Ops) -> Result<(), Error> {
-        if !self.station_unchanged(ops) || !ops.gateway_reachable(&self.station) {
-            return Err(Error::not_now(
-                "The original Wi-Fi station changed or stopped passing traffic; stopping concurrent setup.",
-            ));
+    fn check(&self, ops: &dyn Ops, stage: &str) -> Result<(), Error> {
+        // A missed ICMP reply alone is not a lost association. Match the
+        // running supervisor's three-miss policy, but make no further
+        // radio changes until a probe succeeds. Identity mismatches are
+        // still fatal, including changes during a successful probe.
+        let check_identity = || {
+            if let Some(why) = self.station_change(ops) {
+                Err(Error::not_now(format!(
+                    "Concurrent setup {stage}: {}: {why}; stopping.",
+                    self.station
+                )))
+            } else {
+                Ok(())
+            }
+        };
+        for attempt in 1..=3 {
+            check_identity()?;
+            let reachable = ops.gateway_reachable(&self.station);
+            check_identity()?;
+            if reachable {
+                if attempt > 1 {
+                    tracing::info!(stage, attempt, "Wi-Fi gateway recovered");
+                }
+                return Ok(());
+            }
+            tracing::warn!(stage, attempt, "Wi-Fi gateway probe missed");
+            if attempt < 3 {
+                ops.sleep(Duration::from_millis(250));
+            }
         }
-        Ok(())
+        Err(Error::not_now(format!(
+            "Concurrent setup {stage}: {} gateway stopped answering (3 consecutive probes); stopping.",
+            self.station
+        )))
     }
 }
 
@@ -214,7 +256,7 @@ impl Setup<'_> {
                 )));
             }
         }
-        beside.check(ops)?;
+        beside.check(ops, "before creating GO")?;
         // Check the actual running PHY before creating any interface. A
         // same-primary channel can use one channel context; otherwise two
         // are required. This is a preflight, not a firmware guarantee.
@@ -253,7 +295,7 @@ impl Setup<'_> {
             .map_err(|e| Error::no_radio(format!("Couldn't bring up {GO}: {e}")))?;
         let mut selected = None;
         for f in freqs {
-            beside.check(ops)?;
+            beside.check(ops, "before starting GO")?;
             if !permitted(f) {
                 continue;
             }
@@ -275,12 +317,12 @@ impl Setup<'_> {
         let freq = selected.ok_or_else(|| {
             Error::no_radio("Couldn't start the P2P group owner on any permitted AWDL channel.")
         })?;
-        beside.check(ops)?;
+        beside.check(ops, "after starting GO")?;
         if ops.exists(MONITOR) {
             return Err(Error::not_now("A monitor appeared during concurrent setup."));
         }
         self.monitor(Kind::Monitor { active: false }, mac)?;
-        beside.check(ops)?;
+        beside.check(ops, "after bringing monitor up")?;
         if ops.link_freq(GO) != Some(freq) {
             return Err(Error::no_radio("The P2P GO changed channel during setup."));
         }
