@@ -1346,13 +1346,17 @@ async fn concurrent_mode_runs_a_go_beside_the_station() {
 async fn ax210_requires_opt_in_and_never_falls_back_to_exclusive() {
     let fx = Fx::with(ax210);
     let mut backend = fx.backend();
-    assert!(backend.up().await.is_err());
+    let err = backend.up().await.err().expect("startup must fail");
+    assert!(err.say.contains("allow_untested"), "{err:?}");
     assert!(fx.ops.calls().is_empty());
+    drop(backend);
+
     let mut settings = fx.settings();
     settings.allow_untested = true;
     fx.ops.ifaces.lock().unwrap().get_mut(STATION).unwrap().freq = None;
     let mut backend = fx.backend_with(settings);
-    assert!(backend.up().await.is_err());
+    let err = backend.up().await.err().expect("startup must fail");
+    assert!(err.say.contains("no exclusive fallback"), "{err:?}");
     assert!(fx.ops.calls().is_empty());
     assert_eq!(fx.journal(), None);
 }
@@ -1396,20 +1400,49 @@ async fn ax210_rejects_exclusive_override_and_disallowed_channel() {
         mode = "exclusive"
         channels = [6]
         "#,
-    ).unwrap();
+    )
+    .unwrap();
     settings.quirks = Quirks::load(&overrides).unwrap();
     let mut backend = fx.backend_with(settings);
-    assert!(backend.up().await.is_err());
+    let err = backend.up().await.err().expect("startup must fail");
+    assert!(err.say.contains("requires concurrent mode"), "{err:?}");
     assert!(fx.ops.calls().is_empty());
+    drop(backend);
 
     let mut settings = fx.settings();
     settings.allow_untested = true;
     settings.channels = Some(vec![149]);
-    fx.ops.wiphy.lock().unwrap().channels.iter_mut()
-        .find(|c| c.freq == 5745).unwrap().no_ir = true;
+    fx.ops
+        .wiphy
+        .lock()
+        .unwrap()
+        .channels
+        .iter_mut()
+        .find(|c| c.freq == 5745)
+        .unwrap()
+        .no_ir = true;
     let mut backend = fx.backend_with(settings);
     assert!(backend.up().await.is_err());
     assert!(fx.ops.calls().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ax210_monitor_failure_removes_only_the_new_go() {
+    let fx = Fx::with(|o| {
+        ax210(o);
+        o.fail_monitor = true;
+    });
+    let mut settings = fx.settings();
+    settings.allow_untested = true;
+    let mut backend = fx.backend_with(settings);
+    assert!(backend.up().await.is_err());
+    let calls = fx.ops.calls();
+    assert!(calls.contains(&format!("del {GO}")));
+    assert!(calls.iter().all(|c| !c.contains(STATION)));
+    assert!(!fx.ops.exists(GO));
+    assert!(!fx.ops.exists(MONITOR));
+    assert_eq!(fx.ops.link_freq(STATION), Some(5180));
+    assert_eq!(fx.journal(), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
