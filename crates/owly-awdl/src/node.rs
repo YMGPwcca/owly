@@ -151,6 +151,8 @@ impl Config {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Stats {
     pub rx_action: u64,
+    /// Recognized action frames rejected by the configured RSSI floor.
+    pub rx_weak: u64,
     pub rx_data: u64,
     pub rx_malformed: u64,
     pub tx_action: u64,
@@ -420,6 +422,7 @@ impl Node {
                 threshold
             };
             if r < floor {
+                self.stats.rx_weak += 1;
                 return;
             }
         }

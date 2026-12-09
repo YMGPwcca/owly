@@ -196,6 +196,14 @@ the running session watches station identity, gateway and GO frequency.
 Kernel/firmware faults and natural roaming can still interrupt Wi-Fi.
 No driver or firmware replacement is required.
 
+AX210 uses a -85 dBm peer admission floor, matching the earlier
+NekoDrop prototype that received Samsung action frames. Owly normally
+uses -65 dBm. This is a bounded compatibility experiment, not evidence
+that RSSI caused the failed discovery. The daemon's existing STATS log
+now includes rx_weak (recognized action frames rejected by the RSSI
+floor); neither tx_action nor an empty valid peer list establishes RF
+delivery. Other hardware retains the upstream floor.
+
 The default AWDL channel remains 6, matching the working AX211 mode.
 To opt in, merge these keys into `/etc/owly/radio.toml` (choose your
 actual managed interface with `iw dev`):

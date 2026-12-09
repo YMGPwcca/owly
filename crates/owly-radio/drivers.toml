@@ -102,6 +102,7 @@ notes = "Intel AX200 (kernel 6.19.8), AX201 (kernels 6.8 and 7.2.9), AX211 (kern
 status = "untested"
 mode = "concurrent"
 channels = [6]
+rssi_threshold_dbm = -85
 issues = [
     "Experimental AX210 concurrent mode: requires allow_untested = true and an associated station; never falls back to exclusive mode.",
 ]

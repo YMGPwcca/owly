@@ -36,6 +36,9 @@ pub struct Quirk {
     /// the hardware to answer A-MPDUs with a Block Ack itself.
     #[serde(default)]
     pub rx_ampdu: bool,
+    /// Minimum signal for a new AWDL peer. Unset keeps the core default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rssi_threshold_dbm: Option<i8>,
     /// Send unicast without waiting for the hardware's ACK. Unset, owly-awdl
     /// does where the radio is fixed to its channel (exclusive and active
     /// monitor), as legacy did, and not in shared mode.
@@ -177,6 +180,11 @@ impl Quirk {
         if self.ibss_rejoin_secs == Some(0) {
             return Err("ibss_rejoin_secs must be greater than zero".into());
         }
+        if let Some(rssi) = self.rssi_threshold_dbm
+            && !(-100..=-20).contains(&rssi)
+        {
+            return Err("rssi_threshold_dbm must be between -100 and -20".into());
+        }
         self.tx_rate()?;
         Ok(())
     }
@@ -260,6 +268,8 @@ mod tests {
         assert_eq!(source, Source::Device);
         assert_eq!((q.status, q.mode), (Status::Untested, Mode::Concurrent));
         assert_eq!(q.channels, [6]);
+        assert_eq!(q.rssi_threshold_dbm, Some(-85));
+        assert_eq!(quirks.get("iwlwifi", Some("8086:51f0")).0.rssi_threshold_dbm, None);
     }
 
     #[test]

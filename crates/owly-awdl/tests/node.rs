@@ -513,6 +513,31 @@ fn weak_frames_are_ignored_and_known_peers_kept_a_little_longer() {
     })
     .for_each(drop);
     assert_eq!(n.peer(PHONE).unwrap().rssi, Some(-69));
+    assert_eq!(n.stats().rx_weak, 2);
+}
+
+#[test]
+fn a_lower_rssi_floor_admits_the_previous_weak_peer() {
+    let mut cfg = node(149, Presence::Fixed).config().clone();
+    cfg.rssi_threshold = Some(-85);
+    let mut n = Node::new(cfg, START);
+    let f = phone_frame(subtype::MIF, &seq(PHONE_SEQ), 400, 64);
+    n.handle(Input::Frame {
+        rx_time: START,
+        rssi: Some(-86),
+        bytes: &f,
+    })
+    .for_each(drop);
+    assert!(n.peer(PHONE).is_none());
+    n.handle(Input::Frame {
+        rx_time: START.plus(1),
+        rssi: Some(-80),
+        bytes: &f,
+    })
+    .for_each(drop);
+    assert!(n.peer(PHONE).unwrap().valid);
+    assert_eq!(n.stats().rx_weak, 1);
+    assert_eq!(n.stats().rx_action, 1);
 }
 
 #[test]

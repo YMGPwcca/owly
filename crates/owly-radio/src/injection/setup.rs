@@ -413,6 +413,10 @@ impl Setup<'_> {
         }
         awdl.amsdu = self.settings.tx_amsdu;
         awdl.unicast_groups = self.station.quirk.unicast_groups;
+        if let Some(rssi) = self.station.quirk.rssi_threshold_dbm {
+            awdl.rssi_threshold = Some(rssi);
+        }
+        tracing::info!(rssi_threshold_dbm = ?awdl.rssi_threshold, "AWDL peer admission");
         Prepared {
             mode,
             awdl,

@@ -1370,6 +1370,7 @@ async fn ax210_concurrent_keeps_the_station_on_its_non_social_channel() {
     assert_eq!(backend.probe().mode, Some(Mode::Concurrent));
     let link = backend.up().await.unwrap();
     assert_eq!(fx.awdl().radio.channel.0, 6);
+    assert_eq!(fx.awdl().rssi_threshold, Some(-85));
     assert_eq!(fx.awdl().addr, link.mac);
     assert_eq!(fx.ops.link_freq(STATION), Some(5180));
     assert_eq!(fx.ops.link_freq(GO), Some(2437));
